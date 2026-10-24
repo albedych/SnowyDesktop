@@ -38,6 +38,7 @@ struct SimParams {
     WireColor wire = WireColor::Green;
     LightLayout lightLayout = LightLayout::AcrossTop;
     std::vector<LightStrand> strands;  // every monitor's: the scene keeps its own (SceneGeometry::monitor)
+    float sceneryScale = 1.0f;  // the drift, trees and snowmen this much bigger (1..3; not the flakes or the strands)
 };
 SimParams MakeSimParams(const Settings& s);
 
@@ -109,9 +110,13 @@ public:
         lights_.RecheckCover();
     }
 
-    // How long new tree and snowman amounts rest before the props are laid out
-    // again (a dragged slider passes through many); 0: at once.
-    void SetScenerySettle(float seconds) { scenery_.SetSettle(seconds); }
+    // How long new tree and snowman amounts, or a new scenery size, rest before
+    // the props are laid out again (a dragged slider passes through many); 0: at
+    // once (a new size still waits for the props to fade out).
+    void SetScenerySettle(float seconds) {
+        scenerySettle_ = seconds;
+        scenery_.SetSettle(seconds);
+    }
 
     // Hanging mode: the editor's strands and pointer for this monitor.
     void SetLightsEdit(const LightsEdit& edit) { lights_.SetEdit(edit); }
@@ -153,6 +158,14 @@ private:
                    D2D1_COLOR_F color, float squash = 1.0f);
     void AddScenerySprites(ID2D1Bitmap1* page);
     LightParams MakeLightParams() const;
+    // The scenery size: the drift and the props are built at SceneryPx() px per
+    // DIP; the flakes, the air, the pointer and the strands keep the screen's.
+    float SceneryScaleFor(const SimParams& params) const;
+    float SceneryPx() const { return geo_.dpiScale * sceneryNow_; }
+    float DriftCapPx() const;
+    DriftParams DriftParamsNow() const;
+    void ConfigureScenery();
+    void ApplySceneryScale();
     void FlushSprites(ID2D1DeviceContext* dc);
     void DrawDrift(ID2D1DeviceContext* dc);
 
@@ -174,6 +187,13 @@ private:
     float sprayBudget_ = 0.0f;
     float driftBoost_ = 1.0f;
 
+    // The scenery size (SimParams::sceneryScale, no more than kMaxSceneryPx allows). A new one waits until it has
+    // rested and the props have faded out; then the drift and the props change to it together.
+    float sceneryNow_ = 1.0f;      // scenery size the drift and props are built at
+    float sceneryWant_ = 1.0f;     // ... and the one they are changing to
+    double sceneryDue_ = -1.0;     // when sceneryWant_ may be applied (-1: nothing waiting)
+    float scenerySettle_ = 0.25f;  // how long a new size must rest first (SetScenerySettle; 0 in the preview)
+
     // Plowing: how long the current sweep has qualified (s), and where its
     // trench ends so far (px; ceiling is px above the ground line).
     float plowDwell_ = 0.0f;
@@ -193,6 +213,10 @@ private:
 
     // Device resources.
     ComPtr<ID2D1Bitmap1> driftBitmap_;
+    float driftTop_ = 0.0f;          // px: where it was drawn last
+    ComPtr<ID2D1Bitmap1> driftOld_;  // the drift as it was before a new scenery size, giving way to the new one
+    float driftOldTop_ = 0.0f;       // px: where it is drawn
+    double driftOldAt_ = 0.0;        // when it began to give way
     ComPtr<ID2D1SpriteBatch> batch_;
     ComPtr<ID2D1DeviceContext3> dc3_;
     ID2D1DeviceContext* dcOwner_ = nullptr;

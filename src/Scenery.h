@@ -8,7 +8,10 @@
 // down, and they spring back when relieved. Snowmen wobble when bumped, their
 // scarves flutter in the wind and snow settles on their hats. Everything
 // stands on the drift and rises and settles with it, steps aside where a
-// window covers it, and is never moved or removed by the pointer.
+// window covers it, and is never moved or removed by the pointer. At a bigger
+// scenery size (SceneryLayout::scale, for high-resolution screens) the props
+// are that much bigger and fewer, as on a screen that much smaller; the
+// pointer and the wind stay the screen's.
 //
 // Drawing uses one sprite page per scene, built on the device when the props
 // are laid out: tree tiers (drawn as vertical strips so the boughs can bend),
@@ -26,9 +29,10 @@
 
 struct SceneryLayout {
     int width = 0, height = 0;  // scene px
-    float dpiScale = 1.0f;      // px per DIP
+    float dpiScale = 1.0f;      // the screen's px per DIP
     float groundY = 0.0f;       // px from the top: the line the props stand on
     float originX = 0.0f;       // scene's left edge in virtual-screen px: seeds the layout
+    float scale = 1.0f;         // scenery size: props this much bigger (as far as the sky allows)
 
     bool operator==(const SceneryLayout&) const = default;
 };
@@ -66,7 +70,17 @@ public:
     Scenery& operator=(const Scenery&) = delete;
 
     // Lays the props out for a scene (keeps them when nothing relevant changed).
+    // A new scenery size lays them out afresh at once; SetHeld hides the change.
     void Configure(const SceneryLayout& layout);
+    // True: the props fade out and stay hidden (the scene is about to lay them
+    // out at another size), and the flakes perched on them fall; false: they
+    // fade back in.
+    void SetHeld(bool held);
+    // Nothing of the props is showing (held and faded out, or none at all).
+    bool Hidden() const;
+    // How much bigger than usual the props were built: the scenery size, as far
+    // as the sky and the screen's width allow (at least 1).
+    float Scale() const { return scale_; }
     // Shown or hidden (they fade), and how many (0..100, see kUsualAmount). A
     // new amount only rebuilds the props when it changes how many there are,
     // and waits until the amounts have rested for `settle` seconds (a dragged
@@ -86,7 +100,8 @@ public:
 
     // Anything to simulate or draw.
     bool Active() const;
-    // Highest point of any prop (px from the top), for quick rejects.
+    // Above the highest point of any prop (px from the top), for quick rejects:
+    // by its snow, and at a bigger scenery size by the pointer's reach too.
     float Top() const { return top_; }
 
     // Springs, wind, snow settling and melt; props ride on the drift.
@@ -146,6 +161,7 @@ private:
         float left, right;  // DIP: a tree group's extent along the ground
     };
     Counts CountsFor(int treeAmount, int snowmanAmount) const;
+    float FitScale() const;
     uint32_t Seed() const;
     void AmountsChanged();
     void Relayout(bool all);
@@ -176,6 +192,10 @@ private:
 
     SceneryLayout layout_;
     bool configured_ = false;
+    float scale_ = 1.0f;        // Scale()
+    float px_ = 1.0f;           // the props' px per DIP: the screen's, times scale_
+    bool held_ = false;         // SetHeld
+    float hold_ = 1.0f;         // its fade: 0 hidden .. 1 shown
     int treeAmount_ = kUsualAmount, snowmanAmount_ = kUsualAmount;
     Counts built_;              // what the props were laid out for
     float settle_ = 0.25f;      // SetSettle
@@ -207,7 +227,11 @@ private:
     // Device resources.
     ComPtr<ID2D1Bitmap1> page_;
     unsigned pageGen_ = 0;      // layoutGen_ the page was built for
-    double pageRetry_ = 0.0;    // earliest time to retry a failed build
+    unsigned failedGen_ = 0;    // the layoutGen_ last built for, if that failed (0: it worked). Till a page is
+                                // built, nothing shows: the props catch nothing and the pointer passes them by
+    bool pageTooBig_ = false;   // ... because it is bigger than the device allows: not tried again
+    double pageRetry_ = 0.0;    // otherwise, the earliest time to try again
+    float pageWait_ = 1.0f;     // s: and the wait after that (it doubles)
     // Shared cells: snow blobs, bulbs and glows at a few resolutions (largest
     // first, halving), and the star's sparkle.
     static constexpr int kLevels = 4;

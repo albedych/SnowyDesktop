@@ -44,6 +44,11 @@ inline bool IsDesktop(HWND hwnd) {
     return wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0;
 }
 
+// The most px per DIP the scenery (the taskbar drift, the trees and snowmen)
+// is built at: the screen's own times the Scenery size setting. Beyond it the
+// drift's strip and the props' sprite page would grow too big.
+constexpr float kMaxSceneryPx = 8.0f;
+
 // One of our own overlay windows (App.cpp registers the class).
 inline bool IsOverlay(HWND hwnd) {
     wchar_t cls[64];

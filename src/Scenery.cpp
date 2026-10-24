@@ -62,6 +62,8 @@ float Ease(float t) { return t * t * (3.0f - 2.0f * t); }
 constexpr float kMinGap = 14.0f;   // DIP at least between tree groups, and between them and snowmen
 constexpr float kManShare = 0.46f; // a snowman's half width (arms) / H
 constexpr float kDrop = 1500.0f;   // DIP/s^2: a prop dropping onto snow that went from under it
+constexpr float kHoldOut = 0.35f;  // s: the props fading out while held (a new scenery size)...
+constexpr float kHoldIn = 0.5f;    // ...and back in at the new size
 
 }  // namespace
 
@@ -82,10 +84,32 @@ bool Scenery::Active() const {
 
 void Scenery::Configure(const SceneryLayout& layout) {
     if (configured_ && layout == layout_) return;
+    SceneryLayout was = layout_;
+    was.scale = layout.scale;
     layout_ = layout;
+    // A new scenery size that the sky or the width caps to the size the props
+    // already have changes nothing.
+    const float k = FitScale();
+    if (configured_ && was == layout && k == scale_) return;
     configured_ = true;
+    // Cells and groups keep lengths of the size they were built at: a new size
+    // always lays everything out afresh.
+    scale_ = k;
+    px_ = layout_.dpiScale * k;
     Relayout(true);
 }
+
+// Held, the props fade out (Update) and stay hidden; the flakes perched on
+// them fall as they go.
+void Scenery::SetHeld(bool held) {
+    if (held == held_) return;
+    held_ = held;
+    if (!held) return;
+    ++genTrees_;
+    ++genMen_;
+}
+
+bool Scenery::Hidden() const { return !Active() || (held_ && hold_ <= 0.0f); }
 
 void Scenery::SetTrees(bool show, int amount) {
     showTrees_ = show;
@@ -130,32 +154,47 @@ void Scenery::SetSnowDepth(float scale) {
 }
 
 float Scenery::CapPx(const Tree& tree) const {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     return (kSnowBase + kSnowPerH * tree.H / s) * s * snowDepth_;
 }
 
 float Scenery::CapPx(const Snowman& man) const {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     return (0.8f * kSnowBase + 0.035f * man.H / s) * s * snowDepth_;
 }
 
 // How many tree groups and snowmen the amounts give on this screen: at the
 // usual amount about one group per kSpotSpacing of width and one snowman per
 // kSnowmanSpacing, doubling every kAmountDouble steps. None where the screen is
-// too small for props.
+// too small for props (judged at the screen's own scale, so a scenery size never
+// takes props away: FitScale stops it short). The width is in the props' own
+// DIPs: bigger props, fewer of them.
 Scenery::Counts Scenery::CountsFor(int treeAmount, int snowmanAmount) const {
     const float s = layout_.dpiScale;
     if (layout_.width <= 0 || !(s > 0.0f)) return {};
-    const float wDip = static_cast<float>(layout_.width) / s;
     const float hMax = std::min(kMaxTree, kSkyShare * layout_.groundY / s);
-    if (wDip < 240.0f || hMax < kMinTree) return {};
+    if (static_cast<float>(layout_.width) / s < kMinWidth || hMax < kMinTree) return {};
+    const float wDip = static_cast<float>(layout_.width) / px_;
     const float treeMul = std::exp2(static_cast<float>(treeAmount - kUsualAmount) / kAmountDouble);
     const float manMul = std::exp2(static_cast<float>(snowmanAmount - kUsualAmount) / kAmountDouble);
     return {Clamp(static_cast<int>(std::lround(wDip / kSpotSpacing * treeMul)), 1, kMaxGroups),
             Clamp(static_cast<int>(std::lround(wDip / kSnowmanSpacing * manMul)), 1, kMaxSnowmen)};
 }
 
-// The same monitor always gets the same scene.
+// How much bigger than usual the props are built here: the scenery size as
+// far as the sky and the screen's width allow (they stop growing there rather
+// than go), and no bigger where even the usual ones are cut short by the sky.
+float Scenery::FitScale() const {
+    const float s = layout_.dpiScale;
+    if (!(layout_.scale > 1.0f) || layout_.width <= 0 || !(s > 0.0f)) return 1.0f;
+    const float tall = kSkyShare * layout_.groundY / s / kMaxTree;         // the tallest under kSkyShare of the sky,
+    const float wide = static_cast<float>(layout_.width) / s / kMinWidth;  // the screen kMinWidth of their DIPs wide
+    if (tall < 1.0f) return 1.0f;
+    return Clamp(layout_.scale, 1.0f, std::max(1.0f, std::min({tall, wide, kMaxSceneryPx / s})));
+}
+
+// The same monitor always gets the same scene (at its own scale: at another
+// scenery size the props keep their looks).
 uint32_t Scenery::Seed() const {
     return Hash32(static_cast<uint32_t>(layout_.width)) ^ Hash32(static_cast<uint32_t>(layout_.height) * 7919u + 1u) ^
            Hash32(static_cast<uint32_t>(std::lround(layout_.dpiScale * 100.0f)) + 77u) ^
@@ -179,7 +218,7 @@ void Scenery::Relayout(bool all) {
 
 // Room kept clear at the screen's ends (DIP).
 float Scenery::Margin() const {
-    return std::max(70.0f, 0.05f * static_cast<float>(layout_.width) / layout_.dpiScale);
+    return std::max(70.0f, 0.05f * static_cast<float>(layout_.width) / px_);
 }
 
 // Groups of one to three trees, as many as the screen has room for. Each tree
@@ -194,7 +233,7 @@ void Scenery::LayoutTrees(int groups) {
     sparkleTree_ = -1;
     top_ = layout_.groundY;
     if (groups <= 0) return;
-    const float s = layout_.dpiScale;
+    const float s = px_;
     const float wDip = static_cast<float>(layout_.width) / s;
     const float hMax = std::min(kMaxTree, kSkyShare * layout_.groundY / s);
     const uint32_t seed = Seed();
@@ -284,7 +323,7 @@ void Scenery::LayoutSnowmen(int men) {
     snowmen_.clear();
     spans_.clear();
     ++genMen_;
-    const float s = layout_.dpiScale;
+    const float s = px_;
     if (layout_.width <= 0 || !(s > 0.0f)) return;
     const float wDip = static_cast<float>(layout_.width) / s;
     const float hMax = std::min(kMaxTree, kSkyShare * layout_.groundY / s);
@@ -465,7 +504,7 @@ void Scenery::LayoutSnowmen(int men) {
 }
 
 void Scenery::BuildTree(Tree& t, float x, float H, int mode, float phase, int lights, Rng& rng) const {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     const float hDip = H / s;
     t.x = x;
     t.H = H;
@@ -501,7 +540,7 @@ void Scenery::BuildTree(Tree& t, float x, float H, int mode, float phase, int li
     }
     t.halfW = 0.0f;
     for (const Tier& tier : t.tiers) t.halfW = std::max(t.halfW, tier.w);
-    t.halfW += kReach * s;
+    t.halfW += kReach * layout_.dpiScale;  // (the pointer doesn't grow with the props)
     const Tier& bottom = t.tiers.front();
     t.trunkW = std::max(0.13f * 2.0f * halfW, 4.0f * s);
     t.trunkTop = bottom.apexY - bottom.h * (1.0f - bottom.arch) + 2.0f * s;
@@ -604,7 +643,7 @@ void Scenery::BuildTree(Tree& t, float x, float H, int mode, float phase, int li
 }
 
 void Scenery::BuildSnowman(Snowman& m, float x, float H, int dir, Rng& rng) const {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     m.x = x;
     m.H = H;
     m.dir = dir;
@@ -626,7 +665,7 @@ void Scenery::BuildSnowman(Snowman& m, float x, float H, int dir, Rng& rng) cons
     // The scarf ties at the neck, on the side the face turns to.
     m.knotX = static_cast<float>(dir) * 0.42f * m.r[2];
     m.knotY = m.c[1] + 0.7f * m.r[1];
-    m.halfW = 2.2f * m.r[1] + kReach * s;
+    m.halfW = 2.2f * m.r[1] + kReach * layout_.dpiScale;
     m.rockW = kTau * kRockHz * std::pow(70.0f / std::max(H / s, 20.0f), 0.3f);
 
     // Snow on the hat: the crown's top (and a top hat's brim, either side).
@@ -763,7 +802,7 @@ void Scenery::Deposit(Tier& tier, float capPx, bool skirt, float lx, float area)
 // Loosened snow (px^2) from a tree's cell, thrown as clumps of powder.
 void Scenery::Shed(const Tree& tree, Tier& tier, const Cell& c, float area, float vx, float vy,
                    std::vector<SnowClump>& clumps) {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     tier.shed += area;
     const float per = kClumpArea * s * s;
     for (int n = 0; tier.shed >= per && n < 24; ++n) {
@@ -781,7 +820,7 @@ void Scenery::Shed(const Tree& tree, Tier& tier, const Cell& c, float area, floa
 }
 
 void Scenery::ShedHat(Snowman& m, const Cell& c, float area, float vx, float vy, std::vector<SnowClump>& clumps) {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     m.shed += area;
     const float per = kClumpArea * s * s;
     for (int n = 0; m.shed >= per && n < 16; ++n) {
@@ -799,7 +838,7 @@ void Scenery::ShedHat(Snowman& m, const Cell& c, float area, float vx, float vy,
 }
 
 void Scenery::UpdateTreeSnow(Tree& tree, Tier& tier, float dt, std::vector<SnowClump>& clumps) {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     const float capPx = CapPx(tree);
     // Melt, and the animated clear.
     const float keep = std::exp(-dt / kMeltTau);
@@ -904,7 +943,7 @@ void Scenery::UpdateTreeSnow(Tree& tree, Tier& tier, float dt, std::vector<SnowC
 }
 
 void Scenery::UpdateHatSnow(Snowman& m, float dt, std::vector<SnowClump>& clumps) {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     const float capPx = CapPx(m);
     const float keep = std::exp(-dt / kMeltTau);
     const float sub = kSublimation * s * dt + (clearLeft_ > 0.0f ? clearRate_ * dt : 0.0f);
@@ -974,6 +1013,8 @@ void Scenery::Update(float dt, double time, float windPx, const Drift& drift, st
     };
     fade(fadeTrees_, showTrees_, true);
     fade(fadeSnowmen_, showSnowmen_, false);
+    // Held (a new scenery size on its way), they fade out and stay out.
+    hold_ = held_ ? std::max(0.0f, hold_ - dt / kHoldOut) : std::min(1.0f, hold_ + dt / kHoldIn);
     if (!Active()) {
         // Nothing follows the drift while everything is hidden: whatever comes
         // back goes straight onto it.
@@ -1000,8 +1041,9 @@ void Scenery::Update(float dt, double time, float windPx, const Drift& drift, st
         }
     }
 
-    const float s = layout_.dpiScale;
-    const float gust = Clamp(windPx / (kGustWind * s), -1.0f, 1.0f);
+    const float s = px_;
+    // (The wind is the screen's px/s: bigger props sway in it as the usual ones do.)
+    const float gust = Clamp(windPx / (kGustWind * layout_.dpiScale), -1.0f, 1.0f);
     gust_ = gust;
     const int sub = std::max(1, static_cast<int>(std::ceil(dt * 240.0f)));
     const float h = dt / static_cast<float>(sub);
@@ -1079,18 +1121,22 @@ void Scenery::Update(float dt, double time, float windPx, const Drift& drift, st
         UpdateHatSnow(m, dt, clumps);
         top = std::min(top, layout_.groundY - m.lift - m.H - 2.0f * s);
     }
-    top_ = top - 4.0f * s;
+    // Clear of the snow on top; built bigger, of the pointer's reach too (Touch).
+    top_ = top - (scale_ > 1.0f ? std::max(4.0f * s, kReach * layout_.dpiScale) : 4.0f * s);
 }
 
 void Scenery::Touch(float dt, float x, float y, float vx, float vy, std::vector<SnowClump>& clumps) {
-    if (!Active() || y < top_ || !(dt > 0.0f)) return;
-    const float s = layout_.dpiScale;
+    if (!Active() || held_ || failedGen_ != 0 || y < top_ || !(dt > 0.0f)) return;
+    // The pointer is the screen's: how fast it moves and how far it reaches
+    // don't grow with the props; what it knocks off them does (`s`).
+    const float s = px_, screen = layout_.dpiScale;
     const float speed = std::sqrt(vx * vx + vy * vy);
-    if (speed < 25.0f * s) return;  // a resting pointer leaves the scenery alone
-    const float reach = kReach * s;
-    const float cvx = Clamp(vx, -1200.0f * s, 1200.0f * s), cvy = Clamp(vy, -1200.0f * s, 1200.0f * s);
+    if (speed < 25.0f * screen) return;  // a resting pointer leaves the scenery alone
+    const float reach = kReach * screen;
+    const float fastest = 1200.0f * screen;
+    const float cvx = Clamp(vx, -fastest, fastest), cvy = Clamp(vy, -fastest, fastest);
     const float push = ApproachFactor(dt, 0.08f);
-    const float knock = Saturate(speed / (280.0f * s)) * ApproachFactor(dt, 0.04f);
+    const float knock = Saturate(speed / (280.0f * screen)) * ApproachFactor(dt, 0.04f);
     for (Tree& t : trees_) {
         if (Alpha(false, t.vis) < 0.999f) continue;
         const float base = layout_.groundY - t.lift;
@@ -1168,8 +1214,8 @@ void Scenery::Touch(float dt, float x, float y, float vx, float vy, std::vector<
 }
 
 bool Scenery::Catch(float x, float y0, float y1, float r, float amount, uint32_t id, Perch* perch) {
-    if (snowDepth_ <= 0.0f || !Active() || y1 + r < top_) return false;
-    const float s = layout_.dpiScale;
+    if (snowDepth_ <= 0.0f || !Active() || held_ || failedGen_ != 0 || y1 + r < top_) return false;
+    const float s = px_;
     if (2.0f * r > kMaxCatchDip * s) return false;
     const float dDip = Clamp(2.0f * r / s, 0.5f, kMaxCatchDip);
     const float area = kTreeVolume * std::pow(dDip, kVolumeExp) * s * s * std::min(amount, 64.0f) * rng_.Range(0.7f, 1.3f);
@@ -1247,7 +1293,7 @@ bool Scenery::Catch(float x, float y0, float y1, float r, float amount, uint32_t
 
 bool Scenery::PerchPoint(const Perch& perch, float& x, float& y) const {
     if (perch.gen != (perch.kind == 0 ? genTrees_ : genMen_) || perch.prop < 0) return false;
-    const float s = layout_.dpiScale;
+    const float s = px_;
     if (perch.kind == 0) {
         if (perch.prop >= static_cast<int>(trees_.size())) return false;
         const Tree& t = trees_[static_cast<size_t>(perch.prop)];
@@ -1284,6 +1330,9 @@ void Scenery::ProbeCover(const std::function<bool(float, float)>& covered) {
     // over a window, even for a moment.
     // Points spread over each prop, its outermost parts included (bough tips,
     // the star, arms and hat brim), so a window over any part of it counts.
+    // Props much bigger than usual get more in between, so a window over part
+    // of one is noticed about as soon as on the usual ones.
+    const bool big = scale_ >= 1.5f;
     if (fadeTrees_ > 0.0f) {
         for (Tree& t : trees_) {
             const float base = layout_.groundY - t.lift;
@@ -1296,6 +1345,15 @@ void Scenery::ProbeCover(const std::function<bool(float, float)>& covered) {
                         covered(t.x + 0.5f * w, base - 0.3f * t.H) || covered(t.x, base - 0.1f * t.H) ||
                         tips(t.tiers.front()) || tips(t.tiers[1]) || tips(t.tiers.back()) ||
                         covered(t.x, base - t.H - 0.9f * t.starR);
+            if (big && !t.covered) {
+                // Every tier's flanks and middle.
+                for (const Tier& tier : t.tiers) {
+                    if (t.covered) break;
+                    const float y = base - tier.apexY + 0.6f * tier.h;
+                    t.covered = covered(t.x - 0.45f * tier.w, y) || covered(t.x + 0.45f * tier.w, y) ||
+                                covered(t.x, base - tier.apexY + 0.3f * tier.h) || tips(tier);
+                }
+            }
             if (!t.probed) t.vis = t.covered ? 0.0f : 1.0f;
             t.probed = true;
         }
@@ -1308,6 +1366,14 @@ void Scenery::ProbeCover(const std::function<bool(float, float)>& covered) {
                         covered(m.x - 0.7f * m.r[0], base - m.c[0]) || covered(m.x + 0.7f * m.r[0], base - m.c[0]) ||
                         covered(m.x - 1.6f * m.r[1], arms) || covered(m.x + 1.6f * m.r[1], arms) ||
                         covered(m.x - 0.85f * m.r[2], brim) || covered(m.x + 0.85f * m.r[2], brim);
+            if (big && !m.covered) {
+                // Each ball's sides, the arms' middles and the hat's crown.
+                for (int i = 0; i < 3 && !m.covered; ++i)
+                    m.covered = covered(m.x - 0.75f * m.r[i], base - m.c[i]) || covered(m.x + 0.75f * m.r[i], base - m.c[i]);
+                if (!m.covered)
+                    m.covered = covered(m.x - 0.9f * m.r[1], arms) || covered(m.x + 0.9f * m.r[1], arms) ||
+                                covered(m.x, base - m.hatY - 0.6f * m.r[2]);
+            }
             if (!m.probed) m.vis = m.covered ? 0.0f : 1.0f;
             m.probed = true;
         }
@@ -1395,27 +1461,39 @@ void Scenery::LightLevels(const Tree& tree, std::vector<float>& out) const {
 void Scenery::ReleaseDeviceResources() {
     page_.Reset();
     pageGen_ = 0;
+    pageTooBig_ = false;  // (another device may allow it)
+    pageRetry_ = 0.0;
+    pageWait_ = 1.0f;
 }
 
 bool Scenery::Prepare(ID2D1DeviceContext* dc) {
     if (!Active() || !dc) return false;
     if (page_ && pageGen_ == layoutGen_) return true;
     const double now = QpcSeconds();
-    if (now < pageRetry_) return false;
+    // A page that failed isn't built again and again: not at all while it is
+    // too big for the device, less and less often otherwise. New props are tried at once.
+    if (failedGen_ == layoutGen_ && (pageTooBig_ || now < pageRetry_)) return false;
     page_.Reset();
-    if (FAILED(BuildPage(dc))) {
+    const HRESULT hr = BuildPage(dc);
+    if (FAILED(hr)) {
         page_.Reset();
-        pageRetry_ = now + 1.0;
+        if (failedGen_ != layoutGen_) pageWait_ = 1.0f;
+        failedGen_ = layoutGen_;
+        pageTooBig_ = hr == D2DERR_MAX_TEXTURE_SIZE_EXCEEDED;
+        pageRetry_ = now + pageWait_;
+        pageWait_ = std::min(2.0f * pageWait_, 60.0f);
         return false;
     }
     pageGen_ = layoutGen_;
+    failedGen_ = 0;
     return true;
 }
 
-// A prop's opacity: its kind's fade and its own stepping aside, both eased.
+// A prop's opacity: its kind's fade, its own stepping aside and a hold's fade
+// (a new scenery size), all eased.
 float Scenery::Alpha(bool snowman, float vis) const {
     const float f = snowman ? fadeSnowmen_ : fadeTrees_;
-    return Ease(Saturate(f)) * Ease(Saturate(vis));
+    return Ease(Saturate(f)) * Ease(Saturate(vis)) * Ease(Saturate(hold_));
 }
 
 // The drift's surface under a tree, dx px from its trunk (y in scene px).
@@ -1427,7 +1505,7 @@ float Scenery::SurfaceY(const Tree& tree, float dx) const {
 
 void Scenery::EmitProps(std::vector<ScenerySprite>& out) const {
     if (!Active() || !page_ || pageGen_ != layoutGen_) return;
-    const float s = layout_.dpiScale;
+    const float s = px_;
     auto put = [&](const Sprite& sp, float k, float x, float y, float angle, D2D1_COLOR_F col) {
         out.push_back(Quad(sp, k, k, angle, x, y, col));
     };
@@ -1545,7 +1623,7 @@ void Scenery::EmitProps(std::vector<ScenerySprite>& out) const {
 
 void Scenery::EmitGround(std::vector<ScenerySprite>& out) const {
     if (!Active() || !page_ || pageGen_ != layoutGen_) return;
-    const float s = layout_.dpiScale;
+    const float s = px_;
     auto blob = [&](float x, float y, float w, float h, float angle, D2D1_COLOR_F col) {
         if (col.a <= 0.004f) return;
         const int l = PickLevel(blobPx_, kLevels, std::max(w, h));

@@ -74,6 +74,7 @@ enum MenuId : UINT {
     IDM_LIGHT_ANIMATION = 460,  // + LightAnimation
     IDM_LIGHT_COLORS = 480,     // + LightColors
     IDM_LIGHT_SPEED = 500,      // + preset index
+    IDM_SCENERY_SIZE = 520,     // + preset index
 };
 
 App* g_app = nullptr;
@@ -790,6 +791,8 @@ void App::ShowContextMenu(POINT pt) {
     AppendMenuW(scenery, MF_STRING | (s.snowmen ? MF_CHECKED : 0), IDM_SNOWMEN, L"Show &snowmen");
     amounts(kSnowmanPresets, IDM_SNOWMAN_AMOUNT, s.snowmanAmount);
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(scenery), L"&Trees and snowmen");
+    // The drift, trees and snowmen together: bigger for high-resolution screens.
+    presetMenu(L"Scenery si&ze", kSceneryPresets, IDM_SCENERY_SIZE, s.scenerySize);
 
     // Holiday lights: a switch, hanging them, the main choices and where they hang.
     HMENU lights = CreatePopupMenu();
@@ -899,6 +902,8 @@ void App::OnCommand(UINT id) {
         } else if (id >= IDM_SNOWMAN_AMOUNT && id < IDM_SNOWMAN_AMOUNT + std::size(kSnowmanPresets)) {
             s.snowmanAmount = kSnowmanPresets[id - IDM_SNOWMAN_AMOUNT].value;
             s.snowmen = true;
+        } else if (id >= IDM_SCENERY_SIZE && id < IDM_SCENERY_SIZE + std::size(kSceneryPresets)) {
+            s.scenerySize = kSceneryPresets[id - IDM_SCENERY_SIZE].value;
         } else if (id >= IDM_BULB && id < IDM_BULB + static_cast<UINT>(BulbType::Count)) {
             s.bulb = static_cast<BulbType>(id - IDM_BULB);
             s.lights = true;

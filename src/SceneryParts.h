@@ -9,8 +9,10 @@
 namespace scenery {
 
 // ---------------------------------------------------------------------------
-// Tunables. Lengths are DIPs (scaled by dpiScale where used) or fractions of a
-// prop's height H, so the scenery looks the same at every display scale.
+// Tunables. Lengths are DIPs (scaled by the props' px per DIP where used: the
+// screen's, times the scenery size) or fractions of a prop's height H, so the
+// scenery looks the same at every display scale, only bigger at a bigger
+// scenery size; those for the pointer and the wind are the screen's DIPs.
 // ---------------------------------------------------------------------------
 
 // Layout.
@@ -22,6 +24,7 @@ constexpr float kMaxTree = 96.0f;          // tallest tree, base to tip (the sta
 constexpr float kMaxSnowman = 70.0f;       // tallest snowman, base to the top of the hat
 constexpr float kSkyShare = 0.5f;          // props stay under this share of the height above the ground
 constexpr float kMinTree = 30.0f;          // rather no props than smaller ones
+constexpr float kMinWidth = 240.0f;        // ... and none on a screen narrower than this
 
 // Tree shape. Foliage starts above a short stretch of trunk; tiers are skirts,
 // steeper under their point and flatter at the rim, where the snow lies.
@@ -68,9 +71,9 @@ constexpr float kSwayHz = 2.0f, kSwayHzTop = 3.0f, kSwayZeta = 0.16f;
 constexpr float kBounceHz = 2.4f, kBounceHzTop = 3.2f, kBounceZeta = 0.17f;
 constexpr float kLeanHz = 1.0f, kLeanZeta = 0.14f;
 constexpr float kLeanMax = 0.035f;     // of H at the tip, in a strong gust
-constexpr float kGustWind = 220.0f;    // DIP/s counted as a strong gust
+constexpr float kGustWind = 220.0f;    // the screen's DIP/s counted as a strong gust
 constexpr float kShakeOff = 0.22f;     // bough speed (half widths/s) above which it sheds snow
-constexpr float kReach = 9.0f;         // DIP: how far from the pointer props feel it
+constexpr float kReach = 9.0f;         // the screen's DIP: how far from the pointer props feel it
 constexpr float kCouple = 0.27f;       // share of a brushed tier's swing passed to its neighbours
 constexpr float kLeanCouple = 0.03f;   // ... and to the whole tree
 constexpr float kRockHz = 1.4f, kRockZeta = 0.12f, kRockMax = 0.12f;  // snowman wobble (rad)

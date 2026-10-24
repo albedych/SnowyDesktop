@@ -137,6 +137,8 @@ struct Settings {
     int treeAmount = 35;      // 0..100: how many (35 = the usual few; more is a forest)
     bool snowmen = true;      // snowmen stand in the drifts too
     int snowmanAmount = 35;   // 0..100
+    int scenerySize = 100;    // 100..300: the drift, trees and snowmen, percent of their usual size (for
+                              // high-resolution screens; not the falling flakes or the strands of lights)
     bool lights = true;       // strings of holiday lights
     BulbType bulb = BulbType::C7;
     LightColors lightColors = LightColors::Multicolor;
@@ -179,3 +181,4 @@ extern const Preset kDriftPresets[5];
 extern const Preset kTreePresets[4];
 extern const Preset kSnowmanPresets[4];
 extern const Preset kLightSpeedPresets[3];
+extern const Preset kSceneryPresets[5];

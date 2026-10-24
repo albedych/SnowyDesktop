@@ -11,6 +11,8 @@ constexpr float kBackgroundDepth = 0.2f;        // flakes farther than this pass
 constexpr size_t kMaxParticles = 900;
 constexpr float kPlowDwell = 0.035f;            // s a sweep must last before it moves snow
 constexpr float kPropFront = 0.78f;             // flakes nearer than this pass in front of trees and snowmen
+constexpr float kDriftSkyShare = 0.3f;          // a bigger scenery size raises the drift's cap no higher than this share of the sky
+constexpr float kDriftFade = 0.4f;              // s: at a new scenery size, the drift as it was gives way to the new one
 
 // Noise inputs repeat every 256 units; wrapping in double keeps float precision
 // for an app that may run for weeks.
@@ -139,6 +141,7 @@ SimParams MakeSimParams(const Settings& s) {
     p.wire = s.wire;
     p.lightLayout = s.lightLayout;
     p.strands = s.strands;
+    p.sceneryScale = static_cast<float>(s.scenerySize) / 100.0f;
     return p;
 }
 
@@ -176,14 +179,13 @@ void Scene::Configure(const SceneGeometry& geo, const SimParams& params) {
                    geo.groundY != geo_.groundY;
     geo_ = geo;
     params_ = params;
-    DriftParams dp;
-    dp.maxHeight = params.driftMaxDip * geo.dpiScale;
-    dp.dpiScale = geo.dpiScale;
-    dp.leftOpen = geo.leftOpen;
-    dp.rightOpen = geo.rightOpen;
-    drift_.Configure(geo.width, dp);
-    scenery_.Configure({geo.width, geo.height, geo.dpiScale, geo.groundY, geo.originX});
+    // The scenery size applies at once here (and SetParams below finds nothing new).
+    const bool held = sceneryDue_ >= 0.0;
+    sceneryNow_ = sceneryWant_ = SceneryScaleFor(params);
+    sceneryDue_ = -1.0;
+    ConfigureScenery();
     scenery_.SetAdditiveGlow(geo.additiveGlow);
+    if (held) scenery_.SetHeld(false);
     lights_.Configure({geo.width, geo.height, geo.dpiScale});
     lights_.SetAdditiveGlow(geo.additiveGlow);
     if (resized) {
@@ -191,12 +193,71 @@ void Scene::Configure(const SceneGeometry& geo, const SimParams& params) {
         particles_.clear();
         glints_.clear();
         driftBitmap_.Reset();
+        driftOld_.Reset();
     }
     plowDwell_ = 0.0f;
     plowValid_ = false;
     driftUploadAll_ = true;
     LayoutField();
     SetParams(params);
+}
+
+// The scenery size `params` asks for on this screen, as far as kMaxSceneryPx allows.
+float Scene::SceneryScaleFor(const SimParams& params) const {
+    return Clamp(params.sceneryScale, 1.0f, std::max(1.0f, kMaxSceneryPx / geo_.dpiScale));
+}
+
+// The drift's height cap (px): what the scenery size adds to the setting stops
+// at a share of the sky.
+float Scene::DriftCapPx() const {
+    const float base = params_.driftMaxDip * geo_.dpiScale;
+    return base > 0.0f ? std::max(base, std::min(base * sceneryNow_, kDriftSkyShare * geo_.groundY)) : 0.0f;
+}
+
+// The drift for the settings and the scenery size now applied (not one still waiting).
+DriftParams Scene::DriftParamsNow() const {
+    DriftParams dp;
+    dp.maxHeight = DriftCapPx();
+    dp.dpiScale = SceneryPx();
+    dp.screenScale = geo_.dpiScale;
+    dp.leftOpen = geo_.leftOpen;
+    dp.rightOpen = geo_.rightOpen;
+    return dp;
+}
+
+// Lays out the drift and the props for the screen at the scenery size now
+// applied. Each keeps what it has where nothing it depends on changed.
+void Scene::ConfigureScenery() {
+    drift_.Configure(geo_.width, DriftParamsNow());
+    SceneryLayout props;
+    props.width = geo_.width;
+    props.height = geo_.height;
+    props.dpiScale = geo_.dpiScale;
+    props.groundY = geo_.groundY;
+    props.originX = geo_.originX;
+    props.scale = sceneryNow_;
+    scenery_.Configure(props);
+}
+
+// The drift and the props change to the new scenery size together: the drift
+// keeps its snow (scaled with it), and the props, laid out afresh while out of
+// sight, fade back in. The flakes in the air and on the drift stay as they are.
+void Scene::ApplySceneryScale() {
+    sceneryNow_ = sceneryWant_;
+    sceneryDue_ = -1.0;
+    // The drift as last drawn gives way to the new one (DrawDrift).
+    if (driftBitmap_ && !drift_.Empty()) {
+        driftOld_ = std::move(driftBitmap_);
+        driftOldTop_ = driftTop_;
+        driftOldAt_ = time_;
+    }
+    ConfigureScenery();
+    // The plow starts afresh (what it owed was px^2 of the old size).
+    sprayBudget_ = 0.0f;
+    plowDwell_ = 0.0f;
+    plowValid_ = false;
+    driftUploadAll_ = true;
+    scenery_.SetHeld(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -288,6 +349,20 @@ void Scene::SampleField(float x, float y, float& u, float& v, float& wind) const
 }
 
 void Scene::SetParams(const SimParams& params) {
+    // A new scenery size: the props fade away at once, and when the size has
+    // rested (a dragged slider passes through many) and they are gone, it
+    // applies (Update). Back to the size they are built at, they just come back.
+    const float want = SceneryScaleFor(params);
+    if (want != sceneryWant_) {
+        sceneryWant_ = want;
+        if (want == sceneryNow_) {
+            sceneryDue_ = -1.0;
+            scenery_.SetHeld(false);
+        } else {
+            if (sceneryDue_ < 0.0) scenery_.SetHeld(true);
+            sceneryDue_ = time_ + scenerySettle_;
+        }
+    }
     params_ = params;
 
     kinds_.clear();
@@ -295,9 +370,7 @@ void Scene::SetParams(const SimParams& params) {
         if (params.flakeMask & (1u << k)) kinds_.push_back(static_cast<FlakeKind>(k));
     if (kinds_.empty()) kinds_.push_back(FlakeKind::Soft);
 
-    DriftParams dp = drift_.Params();
-    dp.maxHeight = params.driftMaxDip * geo_.dpiScale;
-    drift_.SetParams(dp);
+    drift_.SetParams(DriftParamsNow());
     scenery_.SetTrees(params.trees, params.treeAmount);
     scenery_.SetSnowmen(params.snowmen, params.snowmanAmount);
     scenery_.SetSnowDepth(SnowDepth());
@@ -409,7 +482,11 @@ void Scene::SpawnFlake(Flake& f, bool initial) {
     const float s = geo_.dpiScale;
     f.x = rng_.Range(0.0f, static_cast<float>(geo_.width));
     if (initial) {
-        f.y = rng_.Range(-0.05f * static_cast<float>(geo_.height), geo_.groundY - 6.0f * s);
+        // Anywhere in the sky down to the ground line, or, where a drift built
+        // bigger reaches high, to just above the drift.
+        const float top = -0.05f * static_cast<float>(geo_.height);
+        const float drift = sceneryNow_ > 1.0f ? std::max(drift_.HeightAt(f.x), 0.0f) : 0.0f;
+        f.y = rng_.Range(top, std::max(top, geo_.groundY - drift - 6.0f * s));
         f.born = 0.0f;
     } else {
         f.y = -f.diameter * 1.5f - rng_.Range(0.0f, 60.0f * s);
@@ -422,8 +499,11 @@ void Scene::SpawnFlake(Flake& f, bool initial) {
 void Scene::Land(Flake& f) {
     f.landed = true;
     f.lifeMax = f.life = rng_.Range(0.9f, 2.4f) * (f.kind == FlakeKind::Dot ? 0.6f : 1.0f);
-    // A flake straddling a screen edge feeds the end column.
-    drift_.Deposit(Clamp(f.x, 0.0f, static_cast<float>(geo_.width) - 1.0f), f.diameter, driftBoost_);
+    // A flake straddling a screen edge feeds the end column. A drift built
+    // bigger counts the flake, which keeps its size, as a smaller one (snow goes
+    // as size^1.3): the growth makes up for that, so it fills at its usual pace.
+    drift_.Deposit(Clamp(f.x, 0.0f, static_cast<float>(geo_.width) - 1.0f), f.diameter, driftBoost_,
+                   std::pow(sceneryNow_, 0.3f));
 
     // An occasional soft puff of powder when a bigger flake lands.
     const float s = geo_.dpiScale;
@@ -456,7 +536,7 @@ void Scene::LandOnProp(Flake& f) {
 // Snow knocked or slid off the scenery falls as powder onto the drift, some of
 // it bursting into a soft puff.
 void Scene::SpawnClumps() {
-    const float s = geo_.dpiScale;
+    const float s = geo_.dpiScale, ss = SceneryPx();
     for (const SnowClump& c : clumps_) {
         if (particles_.size() >= kMaxParticles) break;
         Particle p;
@@ -474,7 +554,7 @@ void Scene::SpawnClumps() {
             Particle puff = p;
             puff.vx = 0.25f * c.vx;
             puff.vy = 12.0f * s;
-            puff.d = std::max(4.5f * s, 2.6f * c.d);
+            puff.d = std::max(4.5f * ss, 2.6f * c.d);
             puff.maxLife = puff.life = rng_.Range(0.35f, 0.55f);
             puff.deposit = false;
             puff.puff = true;
@@ -487,6 +567,10 @@ void Scene::SpawnClumps() {
 void Scene::Update(float dt, double time, const CursorState& cursor) {
     dt = Clamp(dt, 0.0f, 0.1f);
     time_ = time;
+    // A new scenery size, once it has rested and the props are out of sight (a
+    // second later at most, whatever still shows).
+    if (sceneryDue_ >= 0.0 && time_ >= sceneryDue_ && (scenery_.Hidden() || time_ >= sceneryDue_ + 1.0))
+        ApplySceneryScale();
     UpdateField();
     windNow_ = fieldWind_.empty() ? WindAt(params_, time) * geo_.dpiScale : fieldWind_[fieldWind_.size() / 2];
     ResizePopulation();
@@ -512,6 +596,8 @@ void Scene::UpdateFlakes(float dt, const CursorState& cursor) {
     const float margin = 48.0f * s;
     const bool driftOn = drift_.Enabled();
     const bool propsOn = scenery_.Active();
+    // On props built bigger a flake brings a little more snow, as on the drift (Land).
+    const float propAmount = driftBoost_ * std::pow(scenery_.Scale(), 0.3f);
 
     // Cursor influence: moving air around the pointer carries flakes along,
     // and a gentle push keeps them from sitting on it.
@@ -602,7 +688,7 @@ void Scene::UpdateFlakes(float dt, const CursorState& cursor) {
         float r = f.diameter * 0.5f;
         // Flakes at the props' depth settle on the boughs and hats they come down on.
         if (propsOn && !f.background && f.z < kPropFront && f.vy > 0.0f &&
-            f.y + r >= scenery_.Top() && scenery_.Catch(f.x, y0, f.y, r, driftBoost_, f.id, &f.perch)) {
+            f.y + r >= scenery_.Top() && scenery_.Catch(f.x, y0, f.y, r, propAmount, f.id, &f.perch)) {
             LandOnProp(f);
             continue;
         }
@@ -636,7 +722,12 @@ void Scene::UpdatePlow(float dt, const CursorState& cursor) {
                  std::fabs(cursor.vy) <= 0.5f * ax && cursor.x >= 0.0f && cursor.x < static_cast<float>(geo_.width);
     if (sweep) {
         ceiling = geo_.groundY - cursor.y;
-        sweep = ceiling >= -2.0f * s && ceiling < drift_.HeightAt(cursor.x);
+        // A drift built bigger reaches higher over the windows the overlay lies
+        // on, but the plow answers only as high as a drift of the usual size
+        // would reach (a low sweep still cuts away everything above it).
+        const float h = drift_.HeightAt(cursor.x);
+        const float band = sceneryNow_ > 1.0f ? std::min(h, params_.driftMaxDip * s) : h;
+        sweep = ceiling >= -2.0f * s && ceiling < band;
     }
     if (!sweep) {
         plowDwell_ = 0.0f;
@@ -654,8 +745,11 @@ void Scene::UpdatePlow(float dt, const CursorState& cursor) {
     if (plowDwell_ < kPlowDwell) return;
 
     // Cut the whole span swept since the last cut in steps no wider than the
-    // scoop, so the trench is clean at any pointer speed and frame rate.
-    const float r = 8.0f * s;
+    // scoop, so the trench is clean at any pointer speed and frame rate. The
+    // scoop and the powder it throws up go with the drift's size (ss), their
+    // flight with the air's (s).
+    const float ss = SceneryPx();
+    const float r = 8.0f * ss;
     const float x0 = plowX_, c0 = plowCeiling_, span = cursor.x - x0;
     const int n = std::max(1, static_cast<int>(std::ceil(std::fabs(span) / r)));
     float removed = 0.0f;
@@ -668,7 +762,7 @@ void Scene::UpdatePlow(float dt, const CursorState& cursor) {
     plowCeiling_ = ceiling;
 
     sprayBudget_ += removed;
-    const float perParticle = 10.0f * s * s;
+    const float perParticle = 10.0f * ss * ss;
     const float vx = Clamp(cursor.vx, -900.0f * s, 900.0f * s);
     const float dir = vx > 0.0f ? 1.0f : -1.0f;
     while (sprayBudget_ > perParticle && particles_.size() < kMaxParticles) {
@@ -676,10 +770,10 @@ void Scene::UpdatePlow(float dt, const CursorState& cursor) {
         const float t = rng_.Float();  // spread along the swept span
         Particle p;
         p.x = x0 + span * t + rng_.Range(-r, r);
-        p.y = geo_.groundY - std::max(0.0f, Lerp(c0, ceiling, t)) - rng_.Range(0.0f, 4.0f * s);
+        p.y = geo_.groundY - std::max(0.0f, Lerp(c0, ceiling, t)) - rng_.Range(0.0f, 4.0f * ss);
         p.vx = vx * rng_.Range(0.25f, 0.6f) + dir * rng_.Range(10.0f, 60.0f) * s;
         p.vy = -rng_.Range(60.0f, 220.0f) * s;
-        p.d = rng_.Range(1.6f, 3.4f) * s;
+        p.d = rng_.Range(1.6f, 3.4f) * ss;
         p.maxLife = p.life = 4.0f;
         p.deposit = true;
         p.id = rng_.Next();
@@ -741,17 +835,19 @@ void Scene::UpdateGlints(float dt) {
                   glints_.end());
     if (drift_.Empty()) return;
 
-    // A few twinkles per second along the drift, proportional to its width.
+    // A few twinkles per second along the drift, proportional to its width (in
+    // the drift's own DIPs: one built bigger has fewer, bigger glints).
+    const float ss = SceneryPx();
     glintTimer_ -= dt;
     if (glintTimer_ > 0.0f) return;
-    float perSecond = 1.6f * static_cast<float>(geo_.width) / (1000.0f * geo_.dpiScale);
+    float perSecond = 1.6f * static_cast<float>(geo_.width) / (1000.0f * ss);
     glintTimer_ = -std::log(std::max(rng_.Float(), 1e-4f)) / std::max(perSecond, 0.1f);
     float x, h;
-    if (glints_.size() < 24 && drift_.RandomSurfacePoint(rng_, x, h) && h > 2.0f * geo_.dpiScale) {
+    if (glints_.size() < 24 && drift_.RandomSurfacePoint(rng_, x, h) && h > 2.0f * ss) {
         Glint g;
         g.x = x;
         g.maxLife = g.life = rng_.Range(0.5f, 1.3f);
-        g.size = rng_.Range(5.0f, 10.0f) * geo_.dpiScale;
+        g.size = rng_.Range(5.0f, 10.0f) * ss;
         glints_.push_back(g);
     }
 }
@@ -781,6 +877,7 @@ D2D1_COLOR_F Scene::Tint(const Flake& f) const {
 
 void Scene::ReleaseDeviceResources() {
     driftBitmap_.Reset();
+    driftOld_.Reset();
     scenery_.ReleaseDeviceResources();
     lights_.ReleaseDeviceResources();
     batch_.Reset();
@@ -870,6 +967,22 @@ void Scene::FlushSprites(ID2D1DeviceContext* dc) {
 }
 
 void Scene::DrawDrift(ID2D1DeviceContext* dc) {
+    // At a new scenery size the drift as it was stays under the new one while
+    // that fades in, then fades out itself: never less of the drift shows.
+    float opacity = 1.0f;
+    if (driftOld_) {
+        const float t = Saturate(static_cast<float>(time_ - driftOldAt_) / kDriftFade);
+        if (t < 1.0f) {
+            const D2D1_SIZE_U size = driftOld_->GetPixelSize();
+            dc->DrawBitmap(driftOld_.Get(),
+                           D2D1::RectF(0, driftOldTop_, static_cast<float>(size.width),
+                                       driftOldTop_ + static_cast<float>(size.height)),
+                           1.0f - SmoothStep(0.5f, 1.0f, t), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            opacity = SmoothStep(0.0f, 0.5f, t);
+        } else {
+            driftOld_.Reset();
+        }
+    }
     int w = drift_.TexWidth(), h = drift_.TexHeight();
     if (w <= 0 || h <= 0) return;
     // Columns re-shaded this frame, as a few disjoint spans: upload only those.
@@ -901,7 +1014,8 @@ void Scene::DrawDrift(ID2D1DeviceContext* dc) {
     }
     if (drift_.Empty() && spans == 0) return;
     float top = geo_.groundY - static_cast<float>(drift_.GroundRow());
-    dc->DrawBitmap(driftBitmap_.Get(), D2D1::RectF(0, top, static_cast<float>(w), top + static_cast<float>(h)), 1.0f,
+    driftTop_ = top;
+    dc->DrawBitmap(driftBitmap_.Get(), D2D1::RectF(0, top, static_cast<float>(w), top + static_cast<float>(h)), opacity,
                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
 }
 
@@ -1035,7 +1149,7 @@ void Scene::Draw(ID2D1DeviceContext* dc, const FlakeAtlas& atlas) {
         float t = 1.0f - g.life / g.maxLife;
         float env = std::sin(kPi * t);
         env *= env;
-        float y = geo_.groundY - drift_.HeightAt(g.x) + 1.5f * geo_.dpiScale;
+        float y = geo_.groundY - drift_.HeightAt(g.x) + 1.5f * SceneryPx();
         AddSprite(atlas, sparkle, g.x, y, g.size * (0.6f + 0.4f * env), t * 0.6f, WithAlpha({1, 1, 1, 1}, env));
     }
     FlushSprites(dc);

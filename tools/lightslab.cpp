@@ -9,12 +9,17 @@
 //             [--hdr] [--edit] [--placing] [--cursor u,v] [--hover strand,hook]
 //             [--brush "x0,y0,x1,y1,t0,t1"] [--wind 15] [--gusts 45] [--calm]
 //             [--crop x,y,w,h] [--zoom 3]
+//             [--trees n] [--snowmen n] [--scenery-size 100] [--boost 1]
 //
 // --frames N stacks N frames (--step s apart) top to bottom, so an animation
 // can be read in one image. --gallery stacks one row per bulb type instead
 // (each row --h px tall). --brush moves the pointer from (x0,y0) to (x1,y1) px
 // between t0 and t1 s, to brush the strands. --hooks hangs one strand on those
 // hooks (fractions of the scene) instead of the drape across the top.
+// --drift n gives the scene a taskbar and drifts of that depth (the Drifts
+// slider, 0..200); --trees and --snowmen n stand them in it (amounts 0..100),
+// --scenery-size n makes the drift, trees and snowmen n percent of their usual
+// size, and --boost n builds the drift n times as fast.
 #include "FlakeArt.h"
 #include "Lights.h"
 #include "Scene.h"
@@ -40,6 +45,7 @@ struct Options {
     int frames = 1;
     std::wstring bg = L"dark", bgImage;
     int snow = 0, drift = 0;
+    float boost = 1.0f;
     std::vector<LightHook> hooks;
     float slack = kDefaultSlack;
     bool gallery = false, hdr = false, edit = false, placing = false, calm = false;
@@ -131,7 +137,17 @@ Options Parse(int argc, wchar_t** argv) {
         else if (a == L"--bg") o.bg = next();
         else if (a == L"--bgimage") o.bgImage = next();
         else if (a == L"--snow") o.snow = _wtoi(next().c_str());
-        else if (a == L"--drift") o.drift = _wtoi(next().c_str());
+        else if (a == L"--drift") {
+            o.drift = _wtoi(next().c_str());
+            if (o.drift > 0) o.s.drift = o.drift;
+        } else if (a == L"--trees") {
+            o.s.treeAmount = _wtoi(next().c_str());
+            o.s.trees = true;
+        } else if (a == L"--snowmen") {
+            o.s.snowmanAmount = _wtoi(next().c_str());
+            o.s.snowmen = true;
+        } else if (a == L"--scenery-size") o.s.scenerySize = _wtoi(next().c_str());
+        else if (a == L"--boost") o.boost = static_cast<float>(_wtof(next().c_str()));
         else if (a == L"--slack") o.slack = static_cast<float>(_wtof(next().c_str()));
         else if (a == L"--hooks") {
             const std::vector<float> n = Numbers(next());
@@ -374,6 +390,7 @@ std::vector<Image> Run(Gpu& g, const Options& o, const Settings& s, const FlakeA
     if (o.snow <= 0) p.density = 0.0f;
     if (o.drift <= 0) p.driftMaxDip = 0.0f;
     scene.SetScenerySettle(0.0f);
+    scene.SetDriftBoost(o.boost);
     scene.Configure(geo, p);
     if (o.edit) {
         LightsEdit e;

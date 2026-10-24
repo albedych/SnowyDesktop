@@ -15,8 +15,9 @@ namespace {
 constexpr wchar_t kClass[] = L"snowystarrSettings";
 constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 constexpr float kClientW = 720.0f;  // DIPs
-constexpr float kClientH = 840.0f;
+constexpr float kClientH = 878.0f;
 constexpr float kMargin = 26.0f;
+constexpr float kSliderLabelW = 80.0f;  // a slider's label (wide enough for "Scenery size"); its track starts 10 DIP on
 
 constexpr float kPreviewTop = 16.0f;
 constexpr float kPreviewH = 150.0f;
@@ -51,7 +52,7 @@ constexpr float kWireW = 2.0f;
 enum Id : int {
     kIdTile = 100,  // + FlakeKind
     kIdAmount = 200, kIdSpeed, kIdSize, kIdWind, kIdGusts, kIdDrift, kIdTreeAmount, kIdSnowmanAmount,
-    kIdLightSpeed, kIdLightSize, kIdLightGlow,
+    kIdLightSpeed, kIdLightSize, kIdLightGlow, kIdScenerySize,
     kIdColor = 300,  // + SnowColor
     kIdPause = 400, kIdMouse, kIdShadow, kIdFullscreen, kIdMonitors, kIdStartup, kIdBehind, kIdTrees, kIdSnowmen,
     kIdLights,
@@ -238,6 +239,10 @@ const wchar_t* TreeText(int v) {
     if (v < 50) return L"Some";
     if (v < 85) return L"Lots";
     return L"A forest";
+}
+std::wstring SceneryText(int v) {
+    if (v <= 100) return L"Normal";
+    return std::to_wstring(v) + L"%";
 }
 const wchar_t* SnowmanText(int v) {
     if (v < 15) return L"One";
@@ -644,6 +649,9 @@ SimParams SettingsWindow::PreviewParams() const {
     p.density *= 3.0f;  // the preview is small; show off the selected flakes
     // Its sky is short: deep drifts are squeezed so they don't bury it.
     if (p.driftMaxDip > 40.0f) p.driftMaxDip = 40.0f + 0.3f * (p.driftMaxDip - 40.0f);
+    // Nor is there room under it for bigger scenery (the trees and snowmen already shrink to fit): the scenery
+    // size shows on the desktop only.
+    p.sceneryScale = 1.0f;
     // The lights always hang as the drape across the top (see ConfigurePreview),
     // never the user's own strands: those belong to real monitors.
     p.lightLayout = LightLayout::Custom;
@@ -1180,7 +1188,7 @@ void SettingsWindow::GroupStop(int selectedId) { order_.push_back(SameGroup(focu
 
 bool SettingsWindow::Slider(int id, float x, float y, float w, const wchar_t* label, int& value, int lo, int hi,
                             bool bipolar, const wchar_t* valueText) {
-    const float labelW = 62.0f, valueW = 84.0f;
+    const float labelW = kSliderLabelW, valueW = 84.0f;
     const float tx0 = x + labelW + 10.0f, tx1 = x + w - valueW - 8.0f;
     const D2D1_RECT_F hit = {tx0 - 10.0f, y - 15.0f, tx1 + 10.0f, y + 15.0f};
     const float span = static_cast<float>(hi - lo);
@@ -1466,7 +1474,13 @@ void SettingsWindow::TabBar(float y) {
 
     const Settings& s = settings_;
     const wchar_t* caption = L"Preview • move the mouse through the snow";
+    // The preview keeps the usual scenery size (see PreviewParams), so while that slider is held, hovered or
+    // focused, the caption says where it shows. (hot_ is reset by now: wheelSlider_ still holds the slider
+    // hovered last frame.)
+    const bool scenerySlider = active_ == kIdScenerySize || wheelSlider_ == kIdScenerySize ||
+                               (focusVisible_ && focus_ == kIdScenerySize);
     if (tab_ == Tab::Snow && s.paused) caption = L"Preview • snow is paused on the desktop";
+    else if (tab_ == Tab::Snow && scenerySlider) caption = L"Preview • scenery size shows on your desktop";
     else if (tab_ == Tab::Lights) caption = !s.lights ? L"Preview • the lights are off" : L"Preview • brush the lights with the mouse";
     Text(caption, Rect(bar.right + 16.0f, y, kClientW - kMargin - bar.right - 16.0f, kTabsH), fmtValue_.Get(),
          theme_.subtext);
@@ -1522,6 +1536,11 @@ void SettingsWindow::SnowPage(Settings& s, float y) {
     y += 38.0f;
     if (Slider(kIdTreeAmount, kMargin, y, colW, L"Trees", s.treeAmount, 0, 100, false, TreeText(s.treeAmount))) Changed();
     if (Slider(kIdSnowmanAmount, x2, y, colW, L"Snowmen", s.snowmanAmount, 0, 100, false, SnowmanText(s.snowmanAmount)))
+        Changed();
+    y += 38.0f;
+    // The drift, trees and snowmen together: bigger for high-resolution screens.
+    const std::wstring scenery = SceneryText(s.scenerySize);
+    if (Slider(kIdScenerySize, kMargin, y, colW, L"Scenery size", s.scenerySize, 100, 300, false, scenery.c_str()))
         Changed();
 
     // --- Colour -------------------------------------------------------------
@@ -1658,8 +1677,8 @@ void SettingsWindow::LightsPage(Settings& s, float y) {
     y += 38.0f;
     if (Slider(kIdLightGlow, kMargin, y, colW, L"Glow", s.lightGlow, 0, 100, false, GlowText(s.lightGlow))) Changed();
     // The wire's colour, in the slider grid's last cell: chips where the track would start.
-    Text(L"Wire", Rect(x2, y - 12.0f, 62.0f, 24.0f), fmtBody_.Get(), theme_.text);
-    float wx = x2 + 72.0f;
+    Text(L"Wire", Rect(x2, y - 12.0f, kSliderLabelW, 24.0f), fmtBody_.Get(), theme_.text);
+    float wx = x2 + kSliderLabelW + 10.0f;
     for (int i = 0; i < kWireCount; ++i) {
         const WireColor w = static_cast<WireColor>(i);
         const float cw = wireW_[i] + kChipSwatch + kChipPad;

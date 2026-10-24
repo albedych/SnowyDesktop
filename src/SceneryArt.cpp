@@ -130,7 +130,7 @@ Pts Snowball(D2D1_POINT_2F c, float r, Rng& rng) {
 }  // namespace
 
 HRESULT Scenery::BuildPage(ID2D1DeviceContext* dc) {
-    const float s = layout_.dpiScale;
+    const float s = px_;
     ComPtr<ID2D1Device> device;
     dc->GetDevice(&device);
     if (!device) return E_FAIL;
@@ -200,29 +200,45 @@ HRESULT Scenery::BuildPage(ID2D1DeviceContext* dc) {
         box(&m.tail, kTail, prop, 0, 0, 0.5f * r3 + 2.0f, 0.2f * r3 + 2.0f, 0.5f * r3 + 2.0f, 1.9f * r3 + 2.0f);
     }
 
-    // Shelf-pack, tallest first.
+    // Shelf-pack, tallest first, onto the narrowest of a few page widths that
+    // comes out no taller than every device allows (big props make many big
+    // cells: a narrow page would grow too tall).
     std::vector<size_t> order(boxes.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return boxes[a].h > boxes[b].h; });
     int widest = 0;
     for (const Box& b : boxes) widest = std::max(widest, b.w);
-    const UINT32 pageW = widest > 1024 ? 2048u : 1024u;
-    UINT32 x = 0, y = 0, row = 0;
-    for (size_t i : order) {
-        Box& b = boxes[i];
-        if (x + static_cast<UINT32>(b.w) > pageW) {
-            x = 0;
-            y += row;
-            row = 0;
+    // The page's height, `w` wide; `place`: the cells take their places on it.
+    auto pack = [&](UINT32 w, bool place) {
+        UINT32 x = 0, y = 0, row = 0;
+        for (size_t i : order) {
+            Box& b = boxes[i];
+            if (x + static_cast<UINT32>(b.w) > w) {
+                x = 0;
+                y += row;
+                row = 0;
+            }
+            if (place) {
+                b.sprite->src = {x, y, x + static_cast<UINT32>(b.w), y + static_cast<UINT32>(b.h)};
+                b.sprite->cx = static_cast<float>(x) + b.ax;
+                b.sprite->cy = static_cast<float>(y) + b.ay;
+            }
+            x += static_cast<UINT32>(b.w);
+            row = std::max(row, static_cast<UINT32>(b.h));
         }
-        b.sprite->src = {x, y, x + static_cast<UINT32>(b.w), y + static_cast<UINT32>(b.h)};
-        b.sprite->cx = static_cast<float>(x) + b.ax;
-        b.sprite->cy = static_cast<float>(y) + b.ay;
-        x += static_cast<UINT32>(b.w);
-        row = std::max(row, static_cast<UINT32>(b.h));
+        return y + row;
+    };
+    const UINT32 most = rdc->GetMaximumBitmapSize();
+    const UINT32 tall = std::min(4096u, most);  // (feature level 9_3, the least the renderer takes, allows 4096)
+    UINT32 pageW = 0, pageH = 0;
+    for (const UINT32 w : {1024u, 2048u, 4096u}) {
+        if (w < static_cast<UINT32>(widest) || w > most) continue;
+        pageW = w;
+        pageH = pack(w, false);
+        if (pageH <= tall) break;
     }
-    const UINT32 pageH = y + row;
-    if (pageW > rdc->GetMaximumBitmapSize() || pageH > rdc->GetMaximumBitmapSize() || pageH == 0) return E_OUTOFMEMORY;
+    if (pageW == 0 || pageH == 0 || pageH > most) return D2DERR_MAX_TEXTURE_SIZE_EXCEEDED;
+    pack(pageW, true);
 
     const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f,

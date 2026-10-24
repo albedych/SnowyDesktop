@@ -8,7 +8,10 @@ namespace {
 
 // ---------------------------------------------------------------------------
 // Tunables. Lengths and heights are DIPs and are scaled by dpiScale where
-// used, so the drift behaves and looks the same at every display scale.
+// used, so the drift behaves and looks the same at every display scale (and a
+// bigger scenery size zooms it). Except: the wind is measured in the screen's
+// own DIP (screenScale), what hangs over the taskbar grows only so far
+// (HangScale), and so does the end taper on a narrow screen (EndTaper).
 // ---------------------------------------------------------------------------
 
 // Deposition: a landed flake adds volume ~ d^1.3 (sub-linear in its area, so a
@@ -74,9 +77,9 @@ constexpr float kCapEaseTau = 0.8f;     // a lowered cap eases down with this ti
 
 // Rendering.
 constexpr float kVisibleMin = 0.05f;  // px; thinner snow is not drawn
-constexpr float kRedrawEps = 0.1f;    // px of change that triggers a re-shade
-constexpr float kLipMax = 3.2f;       // deepest droop over the ground line
-constexpr float kShadowLen = 5.0f;    // the cast shadow fades out over this
+constexpr float kRedrawEps = 0.1f;    // px of change that triggers a re-shade (times the scenery size)
+constexpr float kLipMax = 3.2f;       // deepest droop over the ground line (at HangScale)
+constexpr float kShadowLen = 5.0f;    // the cast shadow fades out over this (at HangScale)
 constexpr float kShadowAlpha = 0.28f;
 constexpr float kAoRadius = 8.0f;     // neighbourhood for concavity / ambient occlusion
 constexpr float kLipRadius = 3.0f;
@@ -207,10 +210,17 @@ void Drift::SetParams(const DriftParams& in) {
     if (IsNan(p.maxHeight) || p.maxHeight <= 0.0f) p.maxHeight = 0.0f;
     p.maxHeight = std::min(p.maxHeight, 4096.0f);
     if (IsNan(p.dpiScale) || p.dpiScale <= 0.25f) p.dpiScale = 1.0f;
-    p.dpiScale = std::min(p.dpiScale, 8.0f);
+    p.dpiScale = std::min(p.dpiScale, kMaxSceneryPx);
+    if (IsNan(p.screenScale) || p.screenScale <= 0.25f) p.screenScale = 1.0f;
+    p.screenScale = std::min(p.screenScale, kMaxSceneryPx);
 
     const bool fieldsChanged = !fieldsValid_ || p.dpiScale != params_.dpiScale ||
-                               p.leftOpen != params_.leftOpen || p.rightOpen != params_.rightOpen;
+                               p.screenScale != params_.screenScale || p.leftOpen != params_.leftOpen ||
+                               p.rightOpen != params_.rightOpen;
+    // The scenery size or the screen's DPI changed under a drift that has been
+    // set up (it has a cap): its snow is rescaled below.
+    const bool rescale = p.dpiScale != params_.dpiScale && capHeight_ > 0.0f;
+    const float r = p.dpiScale / params_.dpiScale;
     const float oldMax = params_.maxHeight;
     params_ = p;
 
@@ -226,6 +236,31 @@ void Drift::SetParams(const DriftParams& in) {
         chg0_ = 0;
         chg1_ = width_;
         MarkAllDirty();
+    }
+    if (rescale) {
+        // Keep the snow, its heights scaled with the drift, so a drift drawn
+        // bigger doesn't look emptied and a smaller one isn't eased down for
+        // seconds. It stays at least as full of its cap as it was; what no
+        // longer fits under the new cap (held to a share of the sky, or a
+        // lowered cap was still easing down) is squeezed in above the knee at
+        // once, as the easing would.
+        float k = r, cap = capHeight_ * r;
+        if (p.maxHeight > 0.0f) {
+            cap = p.maxHeight;
+            k = std::max(r, cap / capHeight_);
+        }
+        const float knee = 0.6f * cap, scaled = capHeight_ * k;
+        const float squeeze = scaled > cap ? (cap - knee) / std::max(scaled - knee, 1e-3f) : 1.0f;
+        for (float& h : height_) {
+            h *= k;
+            if (squeeze < 1.0f && h > knee) h = std::min(knee + (h - knee) * squeeze, cap);
+        }
+        maxH_ *= k;
+        meltRate_ *= k;  // px/s: still all gone on time
+        capHeight_ = cap;
+        av0_ = chg0_ = 0;  // every slope changed: re-check them all
+        av1_ = chg1_ = width_;
+        Derive();  // so HeightAt has the new surface at once (props stand on it)
     }
     if (p.maxHeight != oldMax || capHeight_ <= 0.0f) {
         if (p.maxHeight <= 0.0f) {
@@ -268,9 +303,15 @@ void Drift::ComputeStaticFields() {
 }
 
 float Drift::EndTaper(float xDip, float widthDip) const {
+    // A bigger scenery size draws the taper longer with the rest of the drift,
+    // but no longer than at the screen's own scale or over 12% of the strip,
+    // whichever is more: a narrow screen would thin out across most of it.
+    float len = kEndTaper;  // DIP of the drift
+    const float most = std::max(kEndTaper * params_.screenScale, 0.12f * static_cast<float>(width_));  // px
+    if (kEndTaper * params_.dpiScale > most) len = most / params_.dpiScale;
     float t = 1.0f;
-    if (params_.leftOpen) t = std::min(t, SmoothStep(0.0f, kEndTaper, xDip));
-    if (params_.rightOpen) t = std::min(t, SmoothStep(0.0f, kEndTaper, widthDip - xDip));
+    if (params_.leftOpen) t = std::min(t, SmoothStep(0.0f, len, xDip));
+    if (params_.rightOpen) t = std::min(t, SmoothStep(0.0f, len, widthDip - xDip));
     return t;
 }
 
@@ -355,7 +396,7 @@ void Drift::UpdateLayout() {
         const int need = static_cast<int>(std::ceil(std::max(params_.maxHeight, capHeight_))) + kTopMarginPx;
         const int spare = groundRow_ - need;
         ground = spare >= 0 && spare < 2 * q ? groundRow_ : (need + q - 1) / q * q;
-        tex = ground + static_cast<int>(std::ceil((kLipMax + kShadowLen) * s)) + 2;
+        tex = ground + static_cast<int>(std::ceil((kLipMax + kShadowLen) * HangScale())) + 2;
     }
     if (ground == groundRow_ && tex == texHeight_) return;
     // While a lowered cap eases down or the pile melts away, keep the current
@@ -491,19 +532,21 @@ float Drift::LeeFactor(int i) const {
     return 1.0f + kLeeBonus * w * SmoothStep(0.0f, 3.0f * s, best);
 }
 
-void Drift::Deposit(float x, float diameterPx, float amount) {
-    if (!Enabled() || width_ <= 0 || IsNan(x) || IsNan(diameterPx) || IsNan(amount)) return;
+void Drift::Deposit(float x, float diameterPx, float amount, float growth) {
+    if (!Enabled() || width_ <= 0 || IsNan(x) || IsNan(diameterPx) || IsNan(amount) || IsNan(growth)) return;
     if (x < 0.0f || x >= static_cast<float>(width_) || diameterPx <= 0.0f || amount <= 0.0f) return;
     const float s = params_.dpiScale;
     const float dDip = Clamp(diameterPx / s, 0.5f, 64.0f);
     amount = std::min(amount, 64.0f);
+    growth = Clamp(growth, 1.0f, 4.0f);
     const int i = Clamp(static_cast<int>(x), 0, width_ - 1);
     const size_t u = static_cast<size_t>(i);
 
     // Stretches that gather more snow get wider as well as taller swells, so
     // the catch shapes broad drifts rather than spikes.
     const float c = catch_[u] * catchScale_ * LeeFactor(i);
-    const float vol = kFlakeVolume * std::pow(dDip, kFlakeVolumeExp) * amount * s * s * c * rng_.Range(0.7f, 1.3f);
+    const float vol =
+        kFlakeVolume * std::pow(dDip, kFlakeVolumeExp) * amount * s * s * c * rng_.Range(0.7f, 1.3f) * growth;
     const float d = dDip * s;
     const float rWide = d * rng_.Range(kSpreadMin, kSpreadMax) * Clamp(std::sqrt(c), 0.7f, 1.4f) + 1.5f * s;
     const float rClump = std::max(s, d * rng_.Range(kClumpMin, kClumpMax));
@@ -591,9 +634,8 @@ void Drift::Update(float dt, float wind) {
     if (width_ <= 0 || IsNan(dt) || dt <= 0.0f) return;
     dt = std::min(dt, 0.1f);
     if (IsNan(wind) || std::fabs(wind) > 1.0e5f) wind = 0.0f;
-    const float s = params_.dpiScale;
     time_ += dt;
-    windDip_ = wind / s;
+    windDip_ = wind / params_.screenScale;  // the air is the screen's, whatever the scenery size
     if (unshadedUpdates_ < 1000) ++unshadedUpdates_;
 
     if (meltLeft_ > 0.0f) {
@@ -795,7 +837,8 @@ void Drift::Creep(float dt) {
 // steep lee faces, and creep downwind.
 void Drift::WindStep(float dt, float windPx) {
     const float s = params_.dpiScale;
-    const float u = std::fabs(windPx) / s;
+    // The wind in the screen's DIP/s (it is not zoomed); what it moves, in the drift's.
+    const float u = std::fabs(windPx) / params_.screenScale;
     if (u <= kWindThreshold || Empty()) return;
     const int W = width_;
     const float Q = kFluxScale * std::pow(u - kWindThreshold, 1.5f) * s * s;  // px^2/s
@@ -903,13 +946,16 @@ void Drift::Derive() {
     for (int i = a; i < W; ++i)
         prefix_[static_cast<size_t>(i) + 1] = prefix_[static_cast<size_t>(i)] + smooth_[static_cast<size_t>(i)];
 
-    // Shading reads neighbours up to the AO radius away.
+    // Shading reads neighbours up to the AO radius away. A drift drawn bigger
+    // (the scenery size) moves more px for the same change in its look: the
+    // threshold grows with it.
     const int dep = RoundPx(kAoRadius * s) + 3;
+    const float eps = kRedrawEps * (s / params_.screenScale);
     int run0 = -1, run1 = -1;
     for (int i = a; i < b; ++i) {
         const size_t u = static_cast<size_t>(i);
         float now = smooth_[u], was = shadedS_[u];
-        bool moved = std::fabs(now - was) > kRedrawEps || ((now >= kVisibleMin) != (was >= kVisibleMin));
+        bool moved = std::fabs(now - was) > eps || ((now >= kVisibleMin) != (was >= kVisibleMin));
         if (moved) {
             if (run0 < 0) run0 = i;
             run1 = i;
@@ -1023,8 +1069,9 @@ void Drift::ShadeRange(int x0, int x1) {
     const int aoR = RoundPx(kAoRadius * s);
     const int lipR = RoundPx(kLipRadius * s);
     const int slopeK = RoundPx(s);
-    const float lipMax = kLipMax * s;
-    const float shadowLen = kShadowLen * s;
+    const float hs = HangScale();  // below the ground line
+    const float lipMax = kLipMax * hs;
+    const float shadowLen = kShadowLen * hs;
 
     // Per-column inputs with a one-column apron on each side.
     for (int k = 0; k < x1 - x0 + 2; ++k) {

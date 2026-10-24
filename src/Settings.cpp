@@ -260,6 +260,7 @@ void Settings::Sanitize() {
     drift = Clamp(drift, 0, 200);
     treeAmount = Clamp(treeAmount, 0, 100);
     snowmanAmount = Clamp(snowmanAmount, 0, 100);
+    scenerySize = Clamp(scenerySize, 100, 300);
     if (static_cast<int>(color) < 0 || color >= SnowColor::Count) color = SnowColor::White;
     customColor &= 0x00FFFFFF;
     if (static_cast<int>(bulb) < 0 || bulb >= BulbType::Count) bulb = BulbType::C7;
@@ -312,6 +313,7 @@ Settings LoadSettings() {
     Read(L"TreeAmount", s.treeAmount);
     ReadBool(L"Snowmen", s.snowmen);
     Read(L"SnowmanAmount", s.snowmanAmount);
+    Read(L"ScenerySize", s.scenerySize);
     ReadBool(L"Lights", s.lights);
     Read(L"LightBulb", s.bulb);
     Read(L"LightColors", s.lightColors);
@@ -358,6 +360,7 @@ void SaveSettings(const Settings& s) {
     WriteDword(key, L"TreeAmount", static_cast<DWORD>(s.treeAmount));
     WriteDword(key, L"Snowmen", s.snowmen);
     WriteDword(key, L"SnowmanAmount", static_cast<DWORD>(s.snowmanAmount));
+    WriteDword(key, L"ScenerySize", static_cast<DWORD>(s.scenerySize));
     WriteDword(key, L"Lights", s.lights);
     WriteDword(key, L"LightBulb", static_cast<DWORD>(s.bulb));
     WriteDword(key, L"LightColors", static_cast<DWORD>(s.lightColors));
@@ -461,3 +464,4 @@ const Preset kSnowmanPresets[4] = {
     {L"One snowman", 0}, {L"Some snowmen", 35}, {L"Lots of snowmen", 65}, {L"A crowd of snowmen", 100},
 };
 const Preset kLightSpeedPresets[3] = {{L"Slow", 20}, {L"Normal", 50}, {L"Fast", 80}};
+const Preset kSceneryPresets[5] = {{L"Normal", 100}, {L"125%", 125}, {L"150%", 150}, {L"200%", 200}, {L"300%", 300}};

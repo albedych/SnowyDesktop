@@ -19,7 +19,9 @@ underneath.
 Flakes that reach the taskbar settle into soft, rounded drifts: they build up,
 slump when too steep, get sculpted by the wind, and slowly melt, so the pile keeps
 changing shape. A little lip of snow hangs over the edge of the taskbar. Turn the
-*Drifts* slider all the way up for snowbanks more than twice as deep as *Deep*.
+*Drifts* slider all the way up for snowbanks more than twice as deep as *Deep*. On a
+high-resolution screen, *Scenery size* makes the drifts, and the trees and snowmen in
+them, up to three times bigger.
 
 ![Snow drifts piled along the top of the taskbar](docs/drifts.png)
 
@@ -46,6 +48,9 @@ spots, with snowmen in the open stretches between them, turned towards the trees
 - With Windows' animation effects turned off, the lights burn steadily.
 - The *Trees* and *Snowmen* sliders choose how many, from a few up to a forest and a
   crowd; *Show trees* and *Show snowmen* turn them off (also in the right-click menu).
+- *Scenery size* makes them up to three times bigger for high-resolution screens
+  (spaced out to match, so fewer fit), lights and snow included; the falling flakes
+  and the strands of lights keep their own sizes.
 
 ## Holiday lights
 
@@ -165,6 +170,9 @@ The **Snow** tab:
   - eight classic pixel-art flakes.
 - **Amount, speed, size, wind, gusts and drifts** sliders, and how many **trees**
   and **snowmen**.
+- **Scenery size**: the drifts, trees and snowmen up to three times bigger, for
+  high-resolution screens (also in the right-click menu). It shows on the desktop
+  rather than in the preview.
 - **Color**: white, ice blue, pastel rainbow, or any custom color.
 - **Switches**:
   - pause snow (the lights go with it);
@@ -216,7 +224,7 @@ the top* or *My strands*.
   - drawn over windows, the trees, snowmen and lights step aside where a window covers them;
   - with *Snow behind windows*, the snow, drifts and lights stay on the desktop: windows cover them, and a monitor with nothing open keeps snowing.
 - **Light on power**:
-  - about 0.3 ms of CPU per frame;
+  - about 0.3 ms of CPU per frame at the usual scenery size;
   - the lights' artwork is drawn once per monitor, so a frame only places, tints and fades sprites, and their sway and patterns take under 0.02 ms for a 4K screen's drape;
   - the hanging-mode bar is redrawn only when something changes;
   - capped at 60 fps on battery and 30 fps with battery saver or over Remote Desktop.
@@ -249,7 +257,7 @@ Requirements:
 .\build.ps1                          # build\Release\snowystarr.exe
 .\build.ps1 -Installer               # ...plus dist\SnowyDesktop-<version>-setup.exe
 .\build.ps1 -Msix                    # ...plus dist-store\SnowyDesktop-<version>-x64.msix (Microsoft Store)
-.\build.ps1 -Version 1.2.0 -Installer
+.\build.ps1 -Version 1.2.1 -Installer
 ```
 
 `tools/make_icon.py` regenerates the icons in `res/` and the Store logos in
@@ -271,6 +279,8 @@ cmake --build build-dev --config Release    # build-dev\Release\lightslab.exe an
 - **`lightslab`** renders holiday lights to a PNG: any bulb, colors, animation and
   wire, the drape across the top or a strand on hooks you give it, hanging mode,
   frames stacked to read an animation, or `--gallery` for one row per bulb type.
+  With `--drift`, `--trees`, `--snowmen` and `--scenery-size` it renders the drifts,
+  trees and snowmen too, at any scenery size.
 - **`settingslab`** renders the settings window to PNGs, either tab, light or dark, at
   any scale (`--all <dir>` renders both tabs in both themes at 100% and 150%).
 - **`lightsedit_test`** runs the hanging-mode editor's checks without any windows:

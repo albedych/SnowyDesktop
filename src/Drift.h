@@ -12,15 +12,17 @@
 #include <utility>
 
 struct DriftParams {
-    float maxHeight = 0.0f;  // px; 0 disables accumulation
-    float dpiScale = 1.0f;   // px per DIP
-    bool leftOpen = true;    // snow can slide off the left end
-    bool rightOpen = true;   // snow can slide off the right end
+    float maxHeight = 0.0f;    // px; 0 disables accumulation
+    float dpiScale = 1.0f;     // the drift's px per DIP: the screen's, times the scenery size
+    float screenScale = 1.0f;  // the screen's own px per DIP (the wind; how far the lip hangs over the taskbar)
+    bool leftOpen = true;      // snow can slide off the left end
+    bool rightOpen = true;     // snow can slide off the right end
 };
 
 class Drift {
 public:
-    // Sizes the drift. Keeps existing snow when only params change.
+    // Sizes the drift. Keeps existing snow when only params change (a new
+    // dpiScale rescales its heights with it, so the drift stays as full).
     void Configure(int widthPx, const DriftParams& params);
     void SetParams(const DriftParams& params);
     const DriftParams& Params() const { return params_; }
@@ -32,15 +34,17 @@ public:
     float HeightAt(float x) const;
 
     // A flake of the given on-screen diameter landed at x. `amount` scales
-    // the deposited volume (1 = one flake's worth).
-    void Deposit(float x, float diameterPx, float amount = 1.0f);
+    // the deposited volume (1 = one flake's worth). `growth` (1..4) scales it
+    // too but leaves the bumps as wide: flakes drawn smaller than the drift's
+    // own scale (a bigger scenery size) still build it at the usual pace.
+    void Deposit(float x, float diameterPx, float amount = 1.0f, float growth = 1.0f);
 
     // Cuts snow above `ceiling` (px above ground) in columns [x0, x1).
     // Returns the removed area in px^2 so the caller can spawn spray.
     float Plow(float x0, float x1, float ceiling);
 
     // Advances settling, avalanching, wind transport and melt.
-    // wind is the current wind speed in px/s (positive = blowing right).
+    // wind is the current wind speed in the screen's px/s (positive = blowing right).
     void Update(float dt, float wind);
 
     void Clear();                 // remove everything now
@@ -85,6 +89,9 @@ private:
     void FieldStatistics();
     void NormalizeCatch();
     float EndTaper(float xDip, float widthDip) const;
+    // px per DIP of what hangs below the ground line, over the taskbar: the
+    // drift's own, but at most 1.5 times the screen's, to keep clear of its icons.
+    float HangScale() const { return std::min(params_.dpiScale, 1.5f * params_.screenScale); }
     void UpdateLayout();
     float LocalCap(int i) const { return capHeight_ * capF_[static_cast<size_t>(i)]; }
     void AddBump(float cx, float halfWidth, float volume);
@@ -137,7 +144,7 @@ private:
     int fieldCursor_ = 0;
     float capHeight_ = 0.0f;       // effective cap (px); eases down when maxHeight shrinks
     float maxH_ = 0.0f;            // tallest column (px)
-    float windDip_ = 0.0f;         // last wind, DIP/s
+    float windDip_ = 0.0f;         // last wind, DIP/s of the screen
     float meltRate_ = 0.0f;        // px/s while melting away
     float meltLeft_ = 0.0f;        // seconds of melt-away remaining
     float seed_ = 0.0f;            // noise-field offset, differs per drift
